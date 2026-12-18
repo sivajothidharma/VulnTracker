@@ -1,3 +1,12 @@
+import hashlib
+import hmac
+import secrets
+
+from datetime import timedelta
+from fastapi import Query
+from pydantic import Field
+from sqlalchemy.exc import IntegrityError
+
 import logging
 import traceback
 from datetime import datetime
@@ -106,6 +115,53 @@ class ScanOut(BaseModel):
     class Config:
         from_attributes = True
 
+#---------------------
+#Sivajothi
+#-----------------------
+class ShareRequest(BaseModel):
+    password: Optional[str] = Field(
+        default=None,
+        min_length=8,
+        max_length=128
+    )
+
+#---------------------
+#Sivajothi
+#-----------------------
+def hash_share_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+
+    password_hash = hashlib.pbkdf2_hmac(
+        "sha256",
+        password.encode("utf-8"),
+        salt,
+        600_000
+    )
+
+    return f"{salt.hex()}:{password_hash.hex()}"
+
+
+def verify_share_password(
+    password: str,
+    stored_hash: str
+) -> bool:
+    try:
+        salt_hex, expected_hex = stored_hash.split(":", 1)
+
+        calculated_hash = hashlib.pbkdf2_hmac(
+            "sha256",
+            password.encode("utf-8"),
+            bytes.fromhex(salt_hex),
+            600_000
+        )
+
+        return hmac.compare_digest(
+            calculated_hash,
+            bytes.fromhex(expected_hex)
+        )
+
+    except (ValueError, TypeError):
+        return False
 
 # ---------------------------------------------------------------------------
 # Internal helpers
@@ -156,6 +212,74 @@ def login(payload: UserLogin, db: Session = Depends(get_db)):
         raise HTTPException(status_code=401, detail="Incorrect username or password")
     token = create_access_token({"sub": user.username})
     return {"access_token": token, "token_type": "bearer"}
+#---------------------
+#Sivajothi
+#-----------------------
+@app.post("/scans/{scan_id}/share", status_code=201)
+def create_share_link(
+    scan_id: int,
+    payload: ShareRequest,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user)
+):
+    # Verify that the scan belongs to the authenticated user.
+    scan = db.query(models.ScanResult).filter(
+        models.ScanResult.id == scan_id,
+        models.ScanResult.owner_id == current_user.id
+    ).first()
+
+    if not scan:
+        raise HTTPException(
+            status_code=404,
+            detail="Scan not found"
+        )
+
+    # Generate a cryptographically secure token.
+    token = secrets.token_urlsafe(32)
+
+    # Store only the SHA-256 digest.
+    token_hash = hashlib.sha256(
+        token.encode("utf-8")
+    ).hexdigest()
+
+    # Optional password protection.
+    password_hash = None
+
+    if payload.password is not None:
+        password_hash = hash_share_password(
+            payload.password
+        )
+
+    # Link expires exactly 24 hours after creation.
+    created_at = datetime.utcnow()
+    expires_at = created_at + timedelta(hours=24)
+
+    shared_report = models.SharedReport(
+        scan_id=scan_id,
+        token_hash=token_hash,
+        password_hash=password_hash,
+        created_at=created_at,
+        expires_at=expires_at
+    )
+
+    db.add(shared_report)
+
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to create sharing link"
+        )
+
+    # Fixed localhost URL for the prototype.
+    share_url = f"http://localhost:8000/share/{token}"
+
+    return {
+        "share_url": share_url
+    }
+
 
 
 # ---------------------------------------------------------------------------
@@ -176,6 +300,74 @@ def list_scans(
         .limit(limit)
         .all()
     )
+
+@app.get("/share/{token}", response_model=ScanOut)
+def access_shared_report(
+    token: str,
+    password: Optional[str] = Query(
+        default=None,
+        max_length=128
+    ),
+    db: Session = Depends(get_db)
+):
+    if len(token) > 128:
+        raise HTTPException(
+            status_code=404,
+            detail="Shared report not found"
+        )
+
+    token_hash = hashlib.sha256(
+        token.encode("utf-8")
+    ).hexdigest()
+
+    # Find the stored sharing record.
+    shared_report = db.query(models.SharedReport).filter(
+        models.SharedReport.token_hash == token_hash
+    ).first()
+
+    if not shared_report:
+        raise HTTPException(
+            status_code=404,
+            detail="Shared report not found"
+        )
+
+    # Check expiration.
+    if datetime.utcnow() >= shared_report.expires_at:
+        raise HTTPException(
+            status_code=410,
+            detail="Sharing link has expired"
+        )
+
+    # Validate optional password.
+    if shared_report.password_hash is not None:
+
+        if password is None:
+            raise HTTPException(
+                status_code=403,
+                detail="Password required"
+            )
+
+        if not verify_share_password(
+            password,
+            shared_report.password_hash
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="Invalid password"
+            )
+
+    # Retrieve the associated scan.
+    scan = db.query(models.ScanResult).filter(
+        models.ScanResult.id == shared_report.scan_id
+    ).first()
+
+    if not scan:
+        raise HTTPException(
+            status_code=404,
+            detail="Scan not found"
+        )
+
+    return scan
 
 
 @app.post("/scans", response_model=ScanOut, status_code=201)
