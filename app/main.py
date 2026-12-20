@@ -199,6 +199,7 @@ def register(payload: UserRegister, db: Session = Depends(get_db)):
     return user
 
 
+'''
 @app.post("/auth/login")
 def login(payload: UserLogin, db: Session = Depends(get_db)):
     logger.info("Login attempt — username: %s password: %s", payload.username, payload.password)
@@ -212,6 +213,44 @@ def login(payload: UserLogin, db: Session = Depends(get_db)):
         raise HTTPException(status_code=401, detail="Incorrect username or password")
     token = create_access_token({"sub": user.username})
     return {"access_token": token, "token_type": "bearer"}
+'''
+@app.post("/auth/login")
+def login(
+    payload: UserLogin,
+    db: Session = Depends(get_db)
+):
+    logger.info(
+        "Login attempt for username: %s",
+        payload.username
+    )
+
+    user = db.query(models.User).filter(
+        models.User.username == payload.username
+    ).first()
+
+    if not user or not verify_password(
+        payload.password,
+        user.hashed_password
+    ):
+        logger.warning(
+            "Failed login attempt for username: %s",
+            payload.username
+        )
+
+        raise HTTPException(
+            status_code=401,
+            detail="Incorrect username or password"
+        )
+
+    token = create_access_token(
+        {"sub": user.username}
+    )
+
+    return {
+        "access_token": token,
+        "token_type": "bearer"
+    }
+
 #---------------------
 #Sivajothi
 #-----------------------
