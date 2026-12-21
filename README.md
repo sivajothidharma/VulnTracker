@@ -77,6 +77,65 @@ npm test
 
 ---
 
+## Docker Build and Run Instructions
+
+These commands build and run the **Python FastAPI service** using the `Dockerfile` in the repository root. Docker Desktop or Docker Engine must be installed and running. Execute all commands from the **repository root**.
+
+### 1. Verify Docker
+
+```sh
+docker --version
+docker info
+```
+
+### 2. Build the Docker image
+
+```sh
+docker build -t vulntracker:latest .
+```
+
+### 3. Start the API container
+
+```sh
+docker run -d --name vulntracker -p 8000:8000 vulntracker:latest
+```
+
+The command maps your host's port **8000** to the container's port **8000**. It assumes that Uvicorn listens on `0.0.0.0:8000` inside the image; adjust the mapping if the Dockerfile uses a different container port.
+
+### 4. Access the service
+
+- API base URL: http://localhost:8000
+- Swagger UI: http://localhost:8000/docs
+- OpenAPI JSON: http://localhost:8000/openapi.json
+
+The base URL may return HTTP 404 if the application has no `/` route. Use `/docs` or an implemented API endpoint to verify the service.
+
+### 5. Inspect status, logs, and health
+
+```sh
+docker ps
+docker logs vulntracker
+docker inspect --format '{{json .State.Health}}' vulntracker
+```
+
+The last command shows health status if the Dockerfile defines a `HEALTHCHECK`, as required by Task 4.
+
+### 6. Stop and remove the container
+
+```sh
+docker stop vulntracker
+docker rm vulntracker
+```
+
+To deploy changes locally, stop and remove the old container, rebuild with `docker build -t vulntracker:latest .`, then rerun step 3. If host port 8000 is unavailable, use `-p 8080:8000` and open http://localhost:8080/docs.
+
+### Security and configuration notes
+
+- Use a minimal pinned base image, a non-root user, and a functional Docker `HEALTHCHECK`, as specified under Task 4.
+- Never embed secrets or credentials in the Dockerfile, image layers, or Git history. Supply required configuration and secrets securely at runtime via your chosen secrets-management integration.
+- This Docker command runs **only the Python API**. Start the Node.js notification service separately as described in Getting Started to exercise the complete flow. A container's `localhost` refers to itself, not the host, so configure cross-service connectivity accordingly.
+- Before submitting, verify that the image builds, the container starts and reports healthy, and the API is reachable. These instructions are not a claim that the commands were run successfully.
+
 ## Your Tasks
 
 ### Task 1 — Extend the App _(~1–1.5 hrs)_
